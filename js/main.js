@@ -132,12 +132,37 @@ async function startScan(mode) {
     if (mode === 'xr') {
       const d = $('arDiag');
       d.hidden = false;
-      d.textContent = `AR could not start\n${buildLabel()}\n\n${msg}\n\nBrowser: ${navigator.userAgent}\n\n` +
-        'Things to check:\n• "Google Play Services for AR" is installed and up to date (Play Store)\n' +
-        '• Chrome is up to date\n• Your phone is on Google\'s ARCore supported-devices list\n\nMeanwhile, Trace mode works without AR.';
+      const bareFailed = /bare: NotSupported/.test(msg);
+      const env = await arEnvironment();
+      d.textContent = `AR could not start\n${buildLabel()}\n\n${msg}\n\n${env}\n\n` +
+        (bareFailed ? 'Even a request with no extra features was refused, so Chrome cannot run AR on this phone right now. ' +
+          'This is not caused by the app\'s settings.\n\n' : '') +
+        'Things to check:\n' +
+        '• Chrome site settings for this page (lock icon → Permissions): allow Camera and "Augmented reality"\n' +
+        '• Play Store: "Google Play Services for AR" is installed and up to date. If the Play Store says your device isn\'t compatible, this phone has no ARCore and only Trace mode will work.\n' +
+        '• Chrome is up to date\n\nMeanwhile, Trace mode works without AR.';
       d.scrollIntoView({ behavior: 'smooth' });
     } else alert('Could not start: ' + msg);
   }
+}
+
+/** Device + permission facts that explain most AR start failures. */
+async function arEnvironment() {
+  const lines = [];
+  try {
+    const h = navigator.userAgentData && await navigator.userAgentData.getHighEntropyValues(['model', 'platformVersion', 'fullVersionList']);
+    if (h) {
+      const chrome = (h.fullVersionList || []).find(b => /Chrome/.test(b.brand));
+      lines.push(`Phone: ${h.model || '?'} · Android ${h.platformVersion || '?'} · Chrome ${chrome ? chrome.version : '?'}`);
+    }
+  } catch { /* not available */ }
+  if (!lines.length) lines.push(`Browser: ${navigator.userAgent}`);
+  for (const name of ['camera', 'ar']) {
+    try { const st = await navigator.permissions.query({ name }); lines.push(`Permission ${name}: ${st.state}`); }
+    catch { /* this browser can't report it */ }
+  }
+  try { lines.push(`immersive-ar reported as supported: ${await navigator.xr.isSessionSupported('immersive-ar')}`); } catch { }
+  return lines.join('\n');
 }
 
 function runLoop() {
