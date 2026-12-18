@@ -14,7 +14,7 @@ It's a static web app (plain HTML and JavaScript modules, no build step).
 | Mode | Phones | How it works |
 |------|--------|--------------|
 | **AR scan** | Android + Chrome with ARCore (Google Play Services for AR) | WebXR gives the phone's 6-DoF position. A fan of hit-test rays (plus the depth API where the phone has it) finds walls, floor and furniture tops. |
-| **Trace mode** | Any phone, including iPhone | Counts steps and reads the gyro heading. Walk along the walls with the wall on your right, and tap **Corner** at each corner and **Door** at doors. When you close a room it checks that the loop adds up. If not, it asks you to re-walk the least reliable wall. |
+| **Trace mode** | Any phone, including iPhone | Counts steps and reads the gyro heading (or the compass if there's no gyro). Phones with no direction sensor get **↰ Left / ↱ Right corner** buttons instead (corners are assumed to be 90°). Phones with no step counter ask for each wall's length. Walk along the walls with the wall on your right, and tap **Corner** at each corner and **Door** at doors. When you close a room it checks that the loop adds up. If not, it asks you to re-walk the least reliable wall. |
 | **Demo** | Any browser | A simulated apartment with a virtual walker. Use the arrow keys / WASD, or turn on **Autopilot**, which follows the guidance. |
 
 After scanning, the **plan view** lets you:
@@ -52,4 +52,5 @@ Phones only allow the camera, AR and motion sensors over **HTTPS**.
 
 - Walls at angles other than 0°/90° to the main direction aren't extracted. Draw them in the editor.
 - Trace mode drifts over long distances. It works best room by room.
+- Without a direction sensor, trace mode can't follow you between rooms. Each new room is placed beside the previous ones, and you drag (and rotate) it into place in the plan view.
 - iPhones have no WebXR in Safari, so they get Trace mode.

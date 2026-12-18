@@ -139,6 +139,8 @@ export class Tracer {
     const plan = { version: 1, theta: this.theta || 0, walls: [], openings: [], rooms: [] };
     this.rooms.forEach((r, ri) => {
       const n = r.poly.length;
+      const group = `room${ri + 1}`; // lets the editor move/rotate a whole traced room
+      const w0 = plan.walls.length, o0 = plan.openings.length;
       for (let i = 0; i < n; i++) {
         const a = r.poly[i], b = r.poly[(i + 1) % n];
         const L = Math.hypot(b.x - a.x, b.z - a.z), ux = (b.x - a.x) / L, uz = (b.z - a.z) / L;
@@ -152,7 +154,9 @@ export class Tracer {
         }
         if (L - s > 0.05) plan.walls.push({ id: newId(), a: { x: a.x + ux * s, z: a.z + uz * s }, b: { ...b }, conf: 1 });
       }
-      plan.rooms.push({ id: newId(), name: `Room ${ri + 1}`, x: r.x, z: r.z, area: +r.area.toFixed(1) });
+      for (const w of plan.walls.slice(w0)) w.group = group;
+      for (const o of plan.openings.slice(o0)) o.group = group;
+      plan.rooms.push({ id: newId(), name: `Room ${ri + 1}`, x: r.x, z: r.z, area: +r.area.toFixed(1), group });
     });
     return plan;
   }
