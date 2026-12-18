@@ -13,6 +13,17 @@ const $ = (id) => document.getElementById(id);
 // replaced with the commit id by the deploy workflow
 const VERSION = '__V__';
 const VERSION_LABEL = VERSION === '__' + 'V__' ? 'dev' : VERSION;
+// replaced with the deploy time (UTC, ISO 8601) by the deploy workflow
+const BUILT = '__BUILT__';
+
+function buildLabel() {
+  const t = new Date(BUILT);
+  if (BUILT === '__' + 'BUILT__' || isNaN(t)) return 'Local development copy (not a deployed build)';
+  const when = t.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const mins = Math.round((Date.now() - t) / 60000);
+  const ago = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 48 * 60 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} days ago`;
+  return `Last updated ${when} (${ago}) · ${VERSION_LABEL}`;
+}
 const S = {
   mode: null, source: null, grid: null, guide: null, plan: emptyPlan(), gridImg: null,
   path: [], pose: null, tracking: 'ok', paused: false, prevPose: null, speed: 0, turnRate: 0,
@@ -29,7 +40,7 @@ async function initHome() {
   $('setStep').onchange = () => store.setSetting('stepLength', +$('setStep').value);
   $('setArm').onchange = () => store.setSetting('armOffset', +$('setArm').value);
   renderSaved();
-  $('appVersion').textContent = VERSION_LABEL;
+  $('buildInfo').textContent = buildLabel();
   const sup = await xrSupport();
   $('btnAR').disabled = !sup.ok;
   $('arNote').textContent = sup.ok
@@ -121,7 +132,7 @@ async function startScan(mode) {
     if (mode === 'xr') {
       const d = $('arDiag');
       d.hidden = false;
-      d.textContent = `AR could not start (version ${VERSION_LABEL})\n\n${msg}\n\nBrowser: ${navigator.userAgent}\n\n` +
+      d.textContent = `AR could not start\n${buildLabel()}\n\n${msg}\n\nBrowser: ${navigator.userAgent}\n\n` +
         'Things to check:\n• "Google Play Services for AR" is installed and up to date (Play Store)\n' +
         '• Chrome is up to date\n• Your phone is on Google\'s ARCore supported-devices list\n\nMeanwhile, Trace mode works without AR.';
       d.scrollIntoView({ behavior: 'smooth' });
