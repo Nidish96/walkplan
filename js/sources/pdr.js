@@ -17,18 +17,25 @@ export class PDRSource {
     this.headingHist = [];
   }
 
+  /** Ask for sensor access. Must run inside a tap: both requests are made at
+   *  once so the second one doesn't lose the tap's permission to prompt. */
+  async requestAccess() {
+    const asks = [window.DeviceMotionEvent, window.DeviceOrientationEvent]
+      .filter(E => E && typeof E.requestPermission === 'function')
+      .map(E => E.requestPermission().catch(() => 'error'));
+    const res = await Promise.all(asks);
+    // a "denied" answer doesn't matter if readings are arriving anyway
+    this.permissionDenied = res.some(r => r !== 'granted') && !this.hasOrientation;
+    return !this.permissionDenied;
+  }
+
   async start() {
-    // iOS needs explicit permission, requested from a user gesture
-    for (const E of [window.DeviceMotionEvent, window.DeviceOrientationEvent]) {
-      if (E && typeof E.requestPermission === 'function') {
-        let r; try { r = await E.requestPermission(); } catch (e) { r = 'error'; }
-        if (r !== 'granted') this.permissionDenied = true;
-      }
-    }
+    this.startedAt = performance.now();
     this._om = (e) => this._motion(e);
     this._oo = (e) => this._orient(e);
     addEventListener('devicemotion', this._om);
     addEventListener('deviceorientation', this._oo);
+    await this.requestAccess();
     // the camera is only a backdrop + light check: never let it block tracing
     this.cameraReady = (async () => {
       try {
@@ -58,6 +65,7 @@ export class PDRSource {
     const compass = Math.atan2(E, N);          // clockwise from "north"
     this.heading = Math.atan2(-Math.cos(compass), Math.sin(compass)); // map yaw: x right, z down
     this.hasOrientation = true;
+    this.permissionDenied = false;
   }
 
   _motion(e) {

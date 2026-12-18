@@ -113,7 +113,6 @@ async function startScan(mode) {
       S.source = new PDRSource({ video: $('camVideo'), stepLength: store.setting('stepLength', 0.7), onStep: onTraceStep });
       await S.source.start();
       S.quality = new FrameQuality($('camVideo'));
-      if (S.source.permissionDenied) toast('Motion sensor access was denied — allow it in your browser settings, then reload.', 6000);
       S.source.cameraReady.then(() => { if (S.source && S.source.cameraError) toast('Camera unavailable — tracing still works without it.'); });
       updateTraceUI();
       runLoop();
@@ -324,7 +323,9 @@ function traceGuidance(now) {
   const tr = S.tracer, src = S.source;
   const q = S.quality && S.quality.check(now);
   let g;
-  if (!src.hasOrientation) g = { msg: 'Waiting for motion sensors…', sub: src.permissionDenied ? 'Motion access was denied. Allow it in the browser settings and reload.' : 'Allow motion & orientation access if asked.', level: 'warn' };
+  if (!src.hasOrientation) g = now - src.startedAt < 2500
+    ? { msg: 'Waiting for motion sensors…', sub: 'Allow motion & orientation access if asked.', level: 'info' }
+    : { msg: 'I can\'t read the motion sensors', sub: sensorHelp(), level: 'warn' };
   else if (tr.rewalk) g = { msg: `Re-walking wall ${tr.rewalk.seg + 1}`, sub: 'Walk along that wall to its far corner, then tap the button.', level: 'focus' };
   else if (tr.review && !tr.review.ok) g = { msg: 'This room needs another look', sub: tr.review.message, level: 'focus' };
   else if (!tr.current) g = tr.rooms.length
@@ -347,8 +348,20 @@ function traceGuidance(now) {
   updateTraceUI();
 }
 
+function sensorHelp() {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document))
+    return 'Tap "Allow motion sensors" below and choose Allow. If no question appears, close Safari completely (swipe it away in the app switcher), reopen this page and try again.';
+  if (/Android/.test(ua))
+    return 'Tap "Allow motion sensors" below. If that doesn\'t work: tap the icon left of the web address → Permissions → Motion sensors → Allow. ' +
+      'Not listed there? Chrome ⋮ menu → Settings → Site settings → Motion sensors → turn it on, and remove this site from "Blocked". Then reload.';
+  return 'This device doesn\'t seem to have motion sensors. Trace mode needs a phone.';
+}
+
 function updateTraceUI() {
   const tr = S.tracer; if (!tr) return;
+  const noSensors = !S.source.hasOrientation && performance.now() - S.source.startedAt > 2500;
+  $('tPerm').hidden = !noSensors;
   const inRoom = !!tr.current && !tr.review;
   const reviewing = !!tr.review && !tr.review.ok && !tr.rewalk;
   $('tStart').hidden = !!tr.current;
@@ -364,6 +377,10 @@ function updateTraceUI() {
   } else $('traceInfo').textContent = `Step length ${S.source.stepLength} m (change it in Settings)`;
 }
 
+$('tPerm').onclick = async () => {
+  await S.source.requestAccess();
+  setTimeout(() => toast(S.source.hasOrientation ? 'Motion sensors working ✓' : 'Still no sensor readings — use the settings steps shown above, then reload.', 4000), 800);
+};
 $('tStart').onclick = () => { S.tracer.startRoom(S.source.pos); updateTraceUI(); toast('Room started — walk along the wall.'); };
 $('tCorner').onclick = () => { if (S.tracer.corner(S.source.pos) === 'too-short') toast('That wall is too short — walk a bit further.'); else toast(`Corner ${S.tracer.current.corners.length - 1} ✓`, 1200); updateTraceUI(); };
 $('tDoor').onclick = () => { S.tracer.door(S.source.pos); toast('Door marked ✓', 1200); updateTraceUI(); };
