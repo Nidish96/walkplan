@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0b1020">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>WalkPlan — walk your home, get a floor plan</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ============ HOME ============ -->
+<section id="home" class="screen">
+  <header class="hero">
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><path d="M8 10h30v14h18v30H8z" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/><path d="M26 54V38h12" fill="none" stroke="currentColor" stroke-width="4"/></svg>
+    <h1>WalkPlan</h1>
+    <p>Hold up your phone, walk through your home, and get a floor plan. When something isn't clear, WalkPlan points you to the spot it needs a better look at.</p>
+  </header>
+
+  <div class="modes">
+    <button id="btnAR" class="mode primary" disabled>
+      <b>AR scan</b>
+      <span id="arNote">Checking AR support…</span>
+    </button>
+    <button id="btnTrace" class="mode">
+      <b>Trace mode</b>
+      <span>Works on any phone (incl. iPhone). Walk along the walls and tap at corners.</span>
+    </button>
+    <button id="btnDemo" class="mode">
+      <b>Try the demo</b>
+      <span>A simulated apartment, to see how scanning and guidance work.</span>
+    </button>
+  </div>
+
+  <details class="tips">
+    <summary>Tips for a good scan</summary>
+    <ul>
+      <li>Turn on the lights and open interior doors.</li>
+      <li>Hold the phone at chest height, tilted slightly down so it sees where the floor meets the wall.</li>
+      <li>Move slowly. Pan across each wall, and look into corners.</li>
+      <li>Follow the pink marker: it shows the spot WalkPlan still needs to see.</li>
+    </ul>
+  </details>
+
+  <details class="tips">
+    <summary>Settings</summary>
+    <label>Step length for Trace mode (m)
+      <input id="setStep" type="number" min="0.4" max="1.1" step="0.01">
+    </label>
+    <label>Distance from you to the wall while tracing (m)
+      <input id="setArm" type="number" min="0" max="1" step="0.05">
+    </label>
+  </details>
+
+  <h2 class="saved-title">Saved plans</h2>
+  <ul id="savedList" class="saved"></ul>
+</section>
+
+<!-- ============ SCAN ============ -->
+<div id="stage" hidden>
+  <video id="camVideo" playsinline muted autoplay></video>
+  <canvas id="simView"></canvas>
+
+  <div id="scanUI">
+    <div class="topbar">
+      <span id="statusChip" class="chip">Starting…</span>
+      <span id="statsChip" class="chip"></span>
+    </div>
+
+    <div id="guideCard" class="card">
+      <div id="guideMsg">Starting…</div>
+      <div id="guideSub"></div>
+    </div>
+
+    <div id="arrowWrap" hidden>
+      <svg id="arrow" viewBox="0 0 100 100"><path d="M50 6 L84 58 L62 54 L62 94 L38 94 L38 54 L16 58 Z"/></svg>
+      <div id="arrowDist"></div>
+    </div>
+
+    <canvas id="minimap" title="Tap to enlarge"></canvas>
+
+    <div id="traceControls" class="controls" hidden>
+      <div id="traceInfo" class="chip"></div>
+      <div class="row">
+        <button id="tStart" class="primary">Start room</button>
+        <button id="tCorner" class="primary" hidden>Corner</button>
+        <button id="tDoor" hidden>Door</button>
+        <button id="tUndo" hidden>Undo</button>
+        <button id="tClose" hidden>Close room</button>
+      </div>
+      <div class="row" id="tReview" hidden>
+        <button id="tRewalk" class="primary">Re-walk wall</button>
+        <button id="tAccept">Accept anyway</button>
+        <button id="tRedo">Redo room</button>
+      </div>
+      <div class="row" id="tRewalking" hidden>
+        <button id="tRewalkDone" class="primary">I'm at the end of the wall</button>
+      </div>
+    </div>
+
+    <div id="simControls" class="controls" hidden>
+      <div class="pad">
+        <button data-f="1" data-t="0">▲</button>
+        <button data-f="0" data-t="-1">◀</button>
+        <button data-f="-1" data-t="0">▼</button>
+        <button data-f="0" data-t="1">▶</button>
+      </div>
+      <label class="toggle"><input id="autopilot" type="checkbox" checked> Autopilot (follow the guidance)</label>
+    </div>
+
+    <div class="bottombar">
+      <button id="btnQuit">✕</button>
+      <button id="btnSkip">Skip spot</button>
+      <button id="btnPause">Pause</button>
+      <button id="btnFinish" class="primary">Finish</button>
+    </div>
+    <div id="toast" hidden></div>
+  </div>
+</div>
+
+<!-- ============ PLAN ============ -->
+<section id="planScreen" class="screen" hidden>
+  <div class="plan-top">
+    <button id="pBack">‹ Back</button>
+    <input id="pName" value="My apartment" aria-label="Plan name">
+    <button id="pSave" class="primary">Save</button>
+  </div>
+  <canvas id="planCanvas"></canvas>
+  <div id="pSelBar" class="selbar" hidden>
+    <span id="pSelLabel"></span>
+    <button id="pDoor">Make door</button>
+    <button id="pOpening">Make opening</button>
+    <button id="pWall">Make wall</button>
+    <button id="pRename">Rename</button>
+    <button id="pDelete" class="danger">Delete</button>
+  </div>
+  <div class="plan-tools">
+    <div class="seg">
+      <button data-tool="select" class="on">Select</button>
+      <button data-tool="wall">+ Wall</button>
+      <button data-tool="door">+ Door</button>
+    </div>
+    <div class="seg">
+      <button id="pFit">Fit</button>
+      <button id="pUnder" class="on">Scan</button>
+      <button id="pDims" class="on">Sizes</button>
+    </div>
+    <div class="seg">
+      <button id="pPNG">PNG</button>
+      <button id="pSVG">SVG</button>
+      <button id="pJSON">JSON</button>
+    </div>
+  </div>
+  <div id="pSummary" class="summary"></div>
+</section>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
