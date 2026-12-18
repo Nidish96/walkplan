@@ -177,7 +177,14 @@ export class PlanEditor {
     cv.addEventListener('pointerdown', (e) => {
       cv.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
-      if (this.pointers.size === 1) start = { x: e.offsetX, y: e.offsetY, ox: this.view.ox, oy: this.view.oy, moved: false };
+      if (this.pointers.size === 1) {
+        start = { x: e.offsetX, y: e.offsetY, ox: this.view.ox, oy: this.view.oy, moved: false };
+        const s0 = this.sel;
+        if (this.tool === 'select' && s0 && s0.kind === 'room' && s0.item.group) {
+          const h = this.hitTest(this.toWorld(e.offsetX, e.offsetY));
+          if (h && h.item === s0.item) start.drag = { group: s0.item.group, last: this.toWorld(e.offsetX, e.offsetY) };
+        }
+      }
       if (this.pointers.size === 2) {
         const [a, b] = [...this.pointers.values()];
         pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), s: this.view.s, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, ox: this.view.ox, oy: this.view.oy };
@@ -197,7 +204,11 @@ export class PlanEditor {
       } else if (start) {
         const dx = e.offsetX - start.x, dy = e.offsetY - start.y;
         if (Math.hypot(dx, dy) > 6) start.moved = true;
-        if (start.moved) { this.view.ox = start.ox + dx; this.view.oy = start.oy + dy; this.draw(); }
+        if (start.moved && start.drag) {
+          const w = this.toWorld(e.offsetX, e.offsetY);
+          this.moveGroup(start.drag.group, w.x - start.drag.last.x, w.z - start.drag.last.z);
+          start.drag.last = w; this.draw();
+        } else if (start.moved) { this.view.ox = start.ox + dx; this.view.oy = start.oy + dy; this.draw(); }
       } else {
         this.hover = this.toWorld(e.offsetX, e.offsetY);
         if (this.pending) this.draw();
@@ -283,9 +294,36 @@ export class PlanEditor {
     const d0 = { x: w.a.x + ux * (t - width / 2), z: w.a.z + uz * (t - width / 2) };
     const d1 = { x: w.a.x + ux * (t + width / 2), z: w.a.z + uz * (t + width / 2) };
     this.plan.walls = this.plan.walls.filter(x => x !== w);
-    if (t - width / 2 > 0.05) this.plan.walls.push({ id: newId(), a: w.a, b: d0, conf: w.conf });
-    if (L - t - width / 2 > 0.05) this.plan.walls.push({ id: newId(), a: d1, b: w.b, conf: w.conf });
-    this.plan.openings.push({ id: newId(), a: d0, b: d1, type: 'door' });
+    const g = w.group ? { group: w.group } : {};
+    if (t - width / 2 > 0.05) this.plan.walls.push({ id: newId(), a: w.a, b: d0, conf: w.conf, ...g });
+    if (L - t - width / 2 > 0.05) this.plan.walls.push({ id: newId(), a: d1, b: w.b, conf: w.conf, ...g });
+    this.plan.openings.push({ id: newId(), a: d0, b: d1, type: 'door', ...g });
+  }
+
+  groupItems(group) {
+    return [...this.plan.walls, ...this.plan.openings].filter(w => w.group === group);
+  }
+
+  /** Each endpoint object once (pieces of a split wall share their points). */
+  groupPoints(group) {
+    const pts = new Set();
+    for (const w of this.groupItems(group)) { pts.add(w.a); pts.add(w.b); }
+    return [...pts];
+  }
+
+  moveGroup(group, dx, dz) {
+    for (const p of this.groupPoints(group)) { p.x += dx; p.z += dz; }
+    for (const r of this.plan.rooms) if (r.group === group) { r.x += dx; r.z += dz; }
+  }
+
+  rotateRoom(room) {
+    if (!room || !room.group) return;
+    const cx = room.x, cz = room.z;
+    for (const p of this.groupPoints(room.group)) {
+      const x = p.x - cx, z = p.z - cz;
+      p.x = cx - z; p.z = cz + x;
+    }
+    this.draw(); this.onChange();
   }
 
   deleteSelected() {
@@ -303,7 +341,7 @@ export class PlanEditor {
     if (this.sel.kind === 'opening') {
       if (type === 'wall') {
         this.plan.openings = this.plan.openings.filter(o => o !== it);
-        this.plan.walls.push({ id: newId(), a: it.a, b: it.b, conf: 1 });
+        this.plan.walls.push({ id: newId(), a: it.a, b: it.b, conf: 1, ...(it.group ? { group: it.group } : {}) });
       } else it.type = type;
     } else if (this.sel.kind === 'wall' && type === 'door') {
       const mid = { x: (it.a.x + it.b.x) / 2, z: (it.a.z + it.b.z) / 2 };
@@ -356,9 +394,10 @@ export class PlanEditor {
 /** Draws walls, doors, dimensions and room labels; ctx is already in metres. */
 export function drawPlanVector(ctx, plan, { px, dims = true, sel = null } = {}) {
   const T = 0.12; // drawn wall thickness in metres
+  const selGroup = sel && sel.group && plan.rooms.includes(sel) ? sel.group : null;
   ctx.lineCap = 'square';
   for (const w of plan.walls) {
-    ctx.strokeStyle = w === sel ? '#ff3df2' : w.conf < 0.55 ? '#546e7a' : '#1c2430';
+    ctx.strokeStyle = w === sel || (selGroup && w.group === selGroup) ? '#ff3df2' : w.conf < 0.55 ? '#546e7a' : '#1c2430';
     ctx.lineWidth = Math.max(T, 3 * px);
     ctx.beginPath(); ctx.moveTo(w.a.x, w.a.z); ctx.lineTo(w.b.x, w.b.z); ctx.stroke();
   }

@@ -323,9 +323,11 @@ function traceGuidance(now) {
   const tr = S.tracer, src = S.source;
   const q = S.quality && S.quality.check(now);
   let g;
-  if (!src.hasOrientation) g = now - src.startedAt < 2500
-    ? { msg: 'Waiting for motion sensors…', sub: 'Allow motion & orientation access if asked.', level: 'info' }
-    : { msg: 'I can\'t read the motion sensors', sub: sensorHelp(), level: 'warn' };
+  if (!src.decided && now - src.startedAt > 2500) {
+    src.decideFallbacks();
+    if (src.manualTurns || src.manualLength) toast(fallbackNote(src), 7000);
+  }
+  if (!src.decided) g = { msg: 'Checking motion sensors…', sub: 'Allow motion & orientation access if asked.', level: 'info' };
   else if (tr.rewalk) g = { msg: `Re-walking wall ${tr.rewalk.seg + 1}`, sub: 'Walk along that wall to its far corner, then tap the button.', level: 'focus' };
   else if (tr.review && !tr.review.ok) g = { msg: 'This room needs another look', sub: tr.review.message, level: 'focus' };
   else if (!tr.current) g = tr.rooms.length
@@ -333,19 +335,47 @@ function traceGuidance(now) {
     : { msg: 'Stand in a corner of a room', sub: 'Keep the wall on your right, point the phone where you walk, then tap Start room.', level: 'info' };
   else {
     const n = tr.current.corners.length;
-    g = { msg: n === 1 ? 'Walk along the wall' : `Wall ${n}: keep walking`, sub: 'Tap Corner at each corner, Door when you pass a door. Back at the first corner, tap Close room.', level: 'info' };
-    if (S.lastStepAt && now - S.lastStepAt > 8000) g = { msg: 'No steps detected', sub: 'Hold the phone in front of you and walk normally.', level: 'warn' };
+    const how = src.manualTurns
+      ? 'At each corner tap which way you turned (with the wall on your right, inside corners are Left).'
+      : 'Tap Corner at each corner.';
+    g = { msg: n === 1 ? 'Walk along the wall' : `Wall ${n}: keep walking`, sub: `${how} Tap Door when you pass a door. Back at the first corner, tap Close room.`, level: 'info' };
+    if (src.manualLength) g.sub = `Walk to the next corner, then ${src.manualTurns ? 'tap which way you turn' : 'tap Corner'} and enter the wall's length (count your paces). Back at the start, tap Close room.`;
+    if (!src.manualLength && S.lastStepAt && now - S.lastStepAt > 8000) g = { msg: 'No steps detected', sub: 'Hold the phone in front of you and walk normally.', level: 'warn' };
     // steady heading check over the last second
     const h = src.headingHist;
     if (h.length > 5) {
       let mx = 0; for (const e of h) { let d = e.h - h[0].h; d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); if (d > mx) mx = d; }
-      if (mx > 0.8 && S.lastStepAt && now - S.lastStepAt < 1000) g = { msg: 'Hold the phone steady', sub: 'Point it in the direction you walk; turn at corners only.', level: 'warn' };
+      if (!src.manualTurns && mx > 0.8 && S.lastStepAt && now - S.lastStepAt < 1000) g = { msg: 'Hold the phone steady', sub: 'Point it in the direction you walk; turn at corners only.', level: 'warn' };
     }
   }
   if (q && q.dark) g = { msg: 'It\'s too dark', sub: 'Turn on the lights so the camera can see.', level: 'warn' };
   S.guideOut = { ...g, target: null };
   setGuide(g);
   updateTraceUI();
+}
+
+function fallbackNote(src) {
+  const parts = [];
+  if (src.manualTurns) parts.push('no direction sensor (gyroscope/compass), so tap ↰ or ↱ at each corner');
+  if (src.manualLength) parts.push('no step counter, so you\'ll type each wall\'s length');
+  return `This phone has ${parts.join(' and ')}.` + (src.permissionDenied ? ' (If you blocked motion sensors, allowing them in site settings gives better results.)' : '');
+}
+
+function sensorStatus(src) {
+  if (!src.decided) return 'Checking sensors…';
+  const s = src.sensors;
+  return `Steps ${s.accel ? '✓' : '✗ (typed)'} · Direction ${s.orient === 'relative' ? '✓ gyro' : s.orient === 'compass' ? '✓ compass' : '✗ (turn buttons)'}`;
+}
+
+/** Ask for a length in metres; null if cancelled. */
+function askLength(what) {
+  for (;;) {
+    const v = prompt(`${what} (metres). Tip: paces × ${S.source.stepLength} m.`);
+    if (v === null) return null;
+    const n = parseFloat(v.replace(',', '.'));
+    if (n > 0 && n < 100) return n;
+    alert('Please enter a number of metres, e.g. 3.2');
+  }
 }
 
 function sensorHelp() {
@@ -360,12 +390,13 @@ function sensorHelp() {
 
 function updateTraceUI() {
   const tr = S.tracer; if (!tr) return;
-  const noSensors = !S.source.hasOrientation && performance.now() - S.source.startedAt > 2500;
-  $('tPerm').hidden = !noSensors;
+  const src = S.source;
+  $('tPerm').hidden = !(src.decided && src.manualTurns && src.permissionDenied);
   const inRoom = !!tr.current && !tr.review;
   const reviewing = !!tr.review && !tr.review.ok && !tr.rewalk;
   $('tStart').hidden = !!tr.current;
-  for (const id of ['tCorner', 'tDoor', 'tUndo', 'tClose']) $(id).hidden = !inRoom || !!tr.rewalk;
+  for (const id of ['tCorner', 'tLeft', 'tRight', 'tDoor', 'tUndo', 'tClose']) $(id).hidden = !inRoom || !!tr.rewalk;
+  if (src.manualTurns) $('tCorner').hidden = true; else { $('tLeft').hidden = true; $('tRight').hidden = true; }
   $('tReview').hidden = !reviewing;
   $('tRewalking').hidden = !tr.rewalk;
   if (reviewing) $('tRewalk').textContent = `Re-walk wall ${tr.review.worst + 1}`;
@@ -374,20 +405,65 @@ function updateTraceUI() {
   if (c) {
     const last = c.corners.at(-1);
     $('traceInfo').textContent = `Corners ${c.corners.length} · this wall ${Math.hypot(p.x - last.x, p.z - last.z).toFixed(1)} m · doors ${c.doors.length}`;
-  } else $('traceInfo').textContent = `Step length ${S.source.stepLength} m (change it in Settings)`;
+  } else $('traceInfo').textContent = `${sensorStatus(src)} · step ${src.stepLength} m`;
 }
 
 $('tPerm').onclick = async () => {
-  await S.source.requestAccess();
-  setTimeout(() => toast(S.source.hasOrientation ? 'Motion sensors working ✓' : 'Still no sensor readings — use the settings steps shown above, then reload.', 4000), 800);
+  const src = S.source;
+  await src.requestAccess();
+  // re-detect: if direction readings now arrive, leave turn-button mode
+  Object.assign(src, { manualTurns: false, manualLength: false, decided: false, startedAt: performance.now() });
+  setTimeout(() => toast(src.hasOrientation ? 'Motion sensors working ✓' : 'Still no direction readings — carrying on with the turn buttons.', 4000), 2800);
 };
-$('tStart').onclick = () => { S.tracer.startRoom(S.source.pos); updateTraceUI(); toast('Room started — walk along the wall.'); };
-$('tCorner').onclick = () => { if (S.tracer.corner(S.source.pos) === 'too-short') toast('That wall is too short — walk a bit further.'); else toast(`Corner ${S.tracer.current.corners.length - 1} ✓`, 1200); updateTraceUI(); };
-$('tDoor').onclick = () => { S.tracer.door(S.source.pos); toast('Door marked ✓', 1200); updateTraceUI(); };
+$('tStart').onclick = () => {
+  const src = S.source, tr = S.tracer;
+  if (src.manualTurns && tr.rooms.length) {
+    // without a direction sensor the walk between rooms can't be followed:
+    // put the new room beside the others; it can be dragged into place later
+    let maxX = -Infinity, minZ = Infinity;
+    for (const r of tr.rooms) for (const q of r.poly) { maxX = Math.max(maxX, q.x); minZ = Math.min(minZ, q.z); }
+    src.pos.x = maxX + 1.5; src.pos.z = minZ + 0.35; src.heading = 0;
+    toast('Room started. Without a direction sensor I can\'t tell where this room is — drag it into place on the plan afterwards.', 5000);
+  } else toast('Room started — walk along the wall.');
+  tr.startRoom(src.pos); updateTraceUI();
+};
+function corner(turnDir) {
+  const src = S.source;
+  if (src.manualLength) {
+    const L = askLength(`Length of wall ${S.tracer.current.corners.length}`);
+    if (L === null) return;
+    src.advance(L);
+  }
+  if (S.tracer.corner(src.pos) === 'too-short') { toast('That wall is too short — walk a bit further.'); return; }
+  if (turnDir) src.turn(turnDir);
+  toast(`Corner ${S.tracer.current.corners.length - 1} ✓`, 1200);
+  updateTraceUI();
+}
+$('tCorner').onclick = () => corner(0);
+$('tLeft').onclick = () => corner(-1);
+$('tRight').onclick = () => corner(1);
+$('tDoor').onclick = () => {
+  const src = S.source;
+  let pos = src.pos;
+  if (src.manualLength) {
+    const d = askLength('How far from the last corner is the middle of the door');
+    if (d === null) return;
+    const c = S.tracer.current.corners.at(-1);
+    pos = { x: c.x + Math.cos(src.heading) * d, z: c.z + Math.sin(src.heading) * d };
+  }
+  S.tracer.door(pos); toast('Door marked ✓', 1200); updateTraceUI();
+};
 $('tUndo').onclick = () => { S.tracer.undo(); updateTraceUI(); };
 $('tClose').onclick = () => {
-  const r = S.tracer.finishRoom(S.source.pos);
+  const src = S.source;
+  if (src.manualLength) {
+    const L = askLength('Length of the last wall, back to where you started');
+    if (L === null) return;
+    src.advance(L);
+  }
+  const r = S.tracer.finishRoom(src.pos);
   if (r && r.error) { toast(r.error, 3500); return; }
+  if (src.manualTurns) src.turn(-1); // back at the first corner, turned to face along the first wall
   if (r.ok) { S.tracer.acceptRoom(); toast(r.message, 3000); }
   updateTraceUI();
 };
@@ -396,11 +472,20 @@ $('tRedo').onclick = () => { S.tracer.current = null; S.tracer.review = null; up
 $('tRewalk').onclick = () => {
   const k = S.tracer.review.worst;
   S.tracer.startRewalk(k, S.source.pos);
+  if (S.source.manualLength) { $('tRewalkDone').onclick(); return; }
   toast(`Stand at the start of wall ${k + 1} (where it meets wall ${k || S.tracer.current.raw.length}). Then walk it.`, 4000);
   updateTraceUI();
 };
 $('tRewalkDone').onclick = () => {
-  const r = S.tracer.endRewalk(S.source.pos);
+  let pos = S.source.pos;
+  const tr = S.tracer;
+  if (S.source.manualLength) {
+    const L = askLength(`Length of wall ${tr.rewalk.seg + 1}`);
+    if (L === null) return;
+    const v = tr.current.raw[tr.rewalk.seg], n = Math.hypot(v.x, v.z) || 1;
+    pos = { x: tr.rewalk.start.x + v.x / n * L, z: tr.rewalk.start.z + v.z / n * L };
+  }
+  const r = tr.endRewalk(pos);
   if (r && r.ok) { S.tracer.acceptRoom(); toast(r.message, 3000); }
   else if (r) toast('Still not closing — try another wall or accept it.', 3000);
   updateTraceUI();
@@ -415,6 +500,7 @@ function openPlan(plan, underlay, name, id) {
   $('pName').value = name;
   S.planId = id;
   if (!editor) editor = new PlanEditor($('planCanvas'), { onSelect: showSel, onChange: updateSummary });
+  S.editor = editor;
   requestAnimationFrame(() => { editor.load(plan, underlay); updateSummary(); });
   showSel(null);
 }
@@ -431,14 +517,16 @@ function showSel(sel) {
   if (!sel) { bar.hidden = true; return; }
   bar.hidden = false;
   const k = sel.kind, it = sel.item;
-  $('pSelLabel').textContent = k === 'room' ? it.name : k === 'wall' ? `Wall ${Math.hypot(it.b.x - it.a.x, it.b.z - it.a.z).toFixed(2)} m` : `${it.type} ${Math.hypot(it.b.x - it.a.x, it.b.z - it.a.z).toFixed(2)} m`;
+  $('pSelLabel').textContent = k === 'room' ? it.name + (it.group ? ' (drag to move)' : '') : k === 'wall' ? `Wall ${Math.hypot(it.b.x - it.a.x, it.b.z - it.a.z).toFixed(2)} m` : `${it.type} ${Math.hypot(it.b.x - it.a.x, it.b.z - it.a.z).toFixed(2)} m`;
   $('pDoor').hidden = !(k === 'wall' || (k === 'opening' && it.type !== 'door'));
   $('pOpening').hidden = !(k === 'opening' && it.type !== 'opening');
   $('pWall').hidden = k !== 'opening';
   $('pRename').hidden = k !== 'room';
+  $('pRotate').hidden = !(k === 'room' && it.group);
 }
 
 $('pDelete').onclick = () => editor.deleteSelected();
+$('pRotate').onclick = () => editor.rotateRoom(editor.sel.item);
 $('pDoor').onclick = () => editor.convertSelected('door');
 $('pOpening').onclick = () => editor.convertSelected('opening');
 $('pWall').onclick = () => editor.convertSelected('wall');
