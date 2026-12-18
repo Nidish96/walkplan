@@ -1,0 +1,418 @@
+import { Grid } from './grid.js';
+import { extractPlan, emptyPlan } from './extract.js';
+import { Guide } from './guide.js';
+import { buildGridImage, drawMinimap, PlanEditor, exportPNG, exportSVG } from './render.js';
+import { SimSource } from './sources/sim.js';
+import { XRSource, xrSupport } from './sources/xr.js';
+import { PDRSource } from './sources/pdr.js';
+import { Tracer } from './trace.js';
+import { FrameQuality } from './vision.js';
+import * as store from './store.js';
+
+const $ = (id) => document.getElementById(id);
+const S = {
+  mode: null, source: null, grid: null, guide: null, plan: emptyPlan(), gridImg: null,
+  path: [], pose: null, tracking: 'ok', paused: false, prevPose: null, speed: 0, turnRate: 0,
+  last: { extract: 0, guide: 0, hud: 0, img: 0 }, guideOut: null, running: false,
+  tracer: null, quality: null, planId: null,
+};
+window.walkplan = S; // handy for debugging
+
+// ---------------- home ----------------
+
+async function initHome() {
+  $('setStep').value = store.setting('stepLength', 0.7);
+  $('setArm').value = store.setting('armOffset', 0.35);
+  $('setStep').onchange = () => store.setSetting('stepLength', +$('setStep').value);
+  $('setArm').onchange = () => store.setSetting('armOffset', +$('setArm').value);
+  renderSaved();
+  const sup = await xrSupport();
+  $('btnAR').disabled = !sup.ok;
+  $('arNote').textContent = sup.ok
+    ? 'Best results. Uses the camera + AR tracking to find walls automatically.'
+    : `Not available here: ${sup.why}`;
+  if (!sup.ok) { $('btnAR').classList.remove('primary'); $('btnTrace').classList.add('primary'); }
+}
+
+function renderSaved() {
+  const ul = $('savedList');
+  const all = store.list();
+  ul.innerHTML = '';
+  if (!all.length) { ul.innerHTML = '<li class="empty">Nothing saved yet.</li>'; return; }
+  for (const p of all) {
+    const li = document.createElement('li');
+    const area = p.plan.rooms.reduce((s, r) => s + r.area, 0);
+    li.innerHTML = `<div class="name"></div><button>Open</button><button class="danger">✕</button>`;
+    li.querySelector('.name').innerHTML = `<span></span><small>${new Date(p.date).toLocaleString()} · ${p.plan.walls.length} walls · ${area.toFixed(1)} m²</small>`;
+    li.querySelector('.name span').textContent = p.name;
+    const [open, del] = li.querySelectorAll('button');
+    open.onclick = () => openPlan(p.plan, p.underlay ? await_img(p.underlay) : null, p.name, p.id);
+    del.onclick = () => { if (confirm(`Delete "${p.name}"?`)) { store.remove(p.id); renderSaved(); } };
+    ul.appendChild(li);
+  }
+}
+
+function await_img(u) {
+  // returns an underlay object whose canvas fills in once the image has loaded
+  const cv = document.createElement('canvas');
+  const ul = { canvas: cv, x0: u.x0, z0: u.z0, res: u.res, w: u.w, h: u.h };
+  const img = new Image();
+  img.onload = () => { cv.width = u.w; cv.height = u.h; cv.getContext('2d').drawImage(img, 0, 0); editor && editor.draw(); };
+  img.src = u.src;
+  return ul;
+}
+
+$('btnDemo').onclick = () => startScan('sim');
+$('btnAR').onclick = () => startScan('xr');
+$('btnTrace').onclick = () => startScan('trace');
+
+// ---------------- scanning ----------------
+
+async function startScan(mode) {
+  S.mode = mode;
+  S.grid = new Grid();
+  S.guide = new Guide(S.grid);
+  S.plan = emptyPlan();
+  S.path = []; S.pose = null; S.prevPose = null; S.paused = false; S.gridImg = null;
+  S.tracer = null; S.quality = null;
+  $('btnPause').textContent = 'Pause';
+  $('home').hidden = true;
+  $('stage').hidden = false;
+  $('simView').hidden = mode !== 'sim';
+  $('camVideo').hidden = mode !== 'trace';
+  $('simControls').hidden = mode !== 'sim';
+  $('traceControls').hidden = mode !== 'trace';
+  $('btnSkip').hidden = mode === 'trace';
+  $('arrowWrap').hidden = true;
+  setGuide({ msg: 'Starting…', sub: '', level: 'info' });
+
+  try {
+    if (mode === 'sim') {
+      S.source = new SimSource({ view: $('simView') });
+      S.source.grid = S.grid;
+      S.source.autopilot = $('autopilot').checked;
+      S.source.onStuck = () => { S.guide.skip(); toast('Autopilot: skipping a spot it can\'t reach'); };
+      runLoop();
+    } else if (mode === 'trace') {
+      S.tracer = new Tracer({ armOffset: store.setting('armOffset', 0.35) });
+      S.source = new PDRSource({ video: $('camVideo'), stepLength: store.setting('stepLength', 0.7), onStep: onTraceStep });
+      await S.source.start();
+      S.quality = new FrameQuality($('camVideo'));
+      if (S.source.permissionDenied) toast('Motion sensor access was denied — allow it in your browser settings, then reload.', 6000);
+      S.source.cameraReady.then(() => { if (S.source && S.source.cameraError) toast('Camera unavailable — tracing still works without it.'); });
+      updateTraceUI();
+      runLoop();
+    } else if (mode === 'xr') {
+      $('stage').style.background = 'transparent';
+      S.source = new XRSource({ overlay: $('scanUI'), onFrame: step, onEnd: () => { if (S.running) finishScan(); } });
+      await S.source.start();
+      S.running = true;
+      const i = S.source.info;
+      toast(`AR started${i.depth ? ' · depth sensor on' : ''}${i.domOverlay ? '' : ' · (no overlay support!)'}`);
+    }
+  } catch (e) {
+    console.error(e);
+    alert('Could not start: ' + (e.message || e));
+    quitScan();
+  }
+}
+
+function runLoop() {
+  S.running = true;
+  const tick = (now) => {
+    if (!S.running) return;
+    const frame = S.source.tick(now);
+    step(frame);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/** Common per-frame pipeline for every source. */
+function step(frame) {
+  const now = frame.t ?? performance.now();
+  S.tracking = frame.tracking;
+  const pose = frame.pose;
+  if (pose) {
+    if (S.prevPose) {
+      const dt = Math.max(1e-3, (now - S.prevPose.t) / 1000);
+      const v = Math.hypot(pose.x - S.prevPose.x, pose.z - S.prevPose.z) / dt;
+      let dy = pose.yaw - S.prevPose.yaw; dy = Math.abs(Math.atan2(Math.sin(dy), Math.cos(dy))) / dt;
+      S.speed = 0.85 * S.speed + 0.15 * v;
+      S.turnRate = 0.85 * S.turnRate + 0.15 * dy;
+    }
+    S.prevPose = { ...pose, t: now };
+    S.pose = pose;
+    const lp = S.path.at(-1);
+    if (!lp || Math.hypot(lp.x - pose.x, lp.z - pose.z) > 0.15) S.path.push({ x: pose.x, z: pose.z });
+  }
+
+  if (!S.paused && pose && S.mode !== 'trace') {
+    S.grid.markFreeDisk(pose.x, pose.z, 0.2);
+    for (const o of frame.obs) {
+      const type = o.kind === 'wall' ? 1 : o.kind === 'floor' ? 0 : 2;
+      S.grid.ray(pose.x, pose.z, o.x, o.z, type, o.w ?? 1, o.h ?? 1.5);
+    }
+    if (now - S.last.extract > 1000) {
+      S.last.extract = now;
+      S.plan = extractPlan(S.grid);
+      if (S.source.setWalls) S.source.setWalls(S.plan.walls);
+    }
+    if (now - S.last.guide > 400) {
+      S.last.guide = now;
+      S.guideOut = S.guide.update({ pose, plan: S.plan, tracking: S.tracking, speed: S.speed, turnRate: S.turnRate, now });
+      const t = S.guideOut.target || null;
+      if (S.source.setTarget) S.source.setTarget(t);
+      S.source.target = t;
+      setGuide(S.guideOut);
+    }
+    if (now - S.last.img > 500) { S.last.img = now; S.gridImg = buildGridImage(S.grid); }
+  } else if (!pose && S.mode === 'xr') {
+    setGuide({ msg: 'Tracking lost', sub: 'Point the camera at a textured, well-lit surface and move slowly.', level: 'warn' });
+  }
+
+  if (S.mode === 'trace' && now - S.last.guide > 300) { S.last.guide = now; traceGuidance(now); }
+
+  if (now - S.last.hud > 60) {
+    S.last.hud = now;
+    updateArrow();
+    const traceView = S.tracer && { rooms: S.tracer.rooms.map(r => ({ poly: r.poly })), current: S.tracer.current, pos: S.pose, highlight: S.tracer.review && !S.tracer.review.ok ? S.tracer.review.worst : null };
+    if (S.tracer && S.tracer.review) traceView.rooms.push({ poly: S.tracer.review.poly });
+    drawMinimap($('minimap'), { gridImg: S.gridImg, plan: S.plan, path: S.path, pose: S.pose, target: S.guideOut && S.guideOut.target, trace: traceView });
+    const chip = $('statusChip');
+    chip.textContent = S.paused ? 'Paused' : S.tracking === 'ok' ? (S.mode === 'sim' ? 'Demo · tracking' : 'Tracking') : S.tracking === 'limited' ? 'Weak tracking' : 'Lost';
+    chip.className = 'chip ' + (S.paused || S.tracking !== 'ok' ? 'warn' : 'ok');
+    if (S.mode === 'trace') {
+      const area = S.tracer.rooms.reduce((s, r) => s + r.area, 0);
+      $('statsChip').textContent = `${S.tracer.rooms.length} rooms · ${area.toFixed(1)} m² · ${S.source.steps} steps`;
+    } else {
+      $('statsChip').textContent = `${S.plan.walls.length} walls · ${S.grid.freeArea().toFixed(1)} m² seen`;
+    }
+  }
+}
+
+function setGuide(g) {
+  $('guideMsg').textContent = g.msg;
+  $('guideSub').textContent = g.sub || '';
+  $('guideCard').className = 'card ' + (g.level || 'info');
+}
+
+function updateArrow() {
+  const t = S.guideOut && S.guideOut.target;
+  const wrap = $('arrowWrap');
+  if (!t || !S.pose || S.mode === 'trace') { wrap.hidden = true; return; }
+  const b = Math.atan2(t.z - S.pose.z, t.x - S.pose.x);
+  let rel = b - S.pose.yaw; rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+  const d = Math.hypot(t.z - S.pose.z, t.x - S.pose.x);
+  wrap.hidden = false;
+  $('arrow').style.transform = `rotate(${rel * 180 / Math.PI}deg)`;
+  const deg = Math.abs(rel * 180 / Math.PI);
+  const dir = deg < 20 ? 'ahead' : deg > 150 ? 'behind you' : rel > 0 ? 'to your right' : 'to your left';
+  $('arrowDist').textContent = `${d.toFixed(1)} m ${dir}`;
+}
+
+// --- buttons on the scan screen
+
+$('btnSkip').onclick = () => { S.guide && S.guide.skip(); toast('Skipped — I\'ll look elsewhere.'); };
+$('btnPause').onclick = () => {
+  S.paused = !S.paused;
+  $('btnPause').textContent = S.paused ? 'Resume' : 'Pause';
+  if (S.paused) setGuide({ msg: 'Paused', sub: 'Nothing is recorded while paused. You can reposition yourself.', level: 'warn' });
+};
+$('btnFinish').onclick = () => finishScan();
+$('btnQuit').onclick = () => { if (confirm('Discard this scan?')) quitScan(); };
+$('minimap').onclick = () => $('minimap').classList.toggle('big');
+$('autopilot').onchange = (e) => { if (S.source) S.source.autopilot = e.target.checked; };
+for (const b of document.querySelectorAll('.pad button')) {
+  const f = +b.dataset.f, t = +b.dataset.t;
+  const on = (e) => { e.preventDefault(); if (S.source && S.source.touch) { S.source.touch.fwd = f; S.source.touch.turn = t; } };
+  const off = () => { if (S.source && S.source.touch) { S.source.touch.fwd = 0; S.source.touch.turn = 0; } };
+  b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off);
+}
+
+function stopSource() {
+  S.running = false;
+  if (S.source) { try { S.source.stop && S.source.stop(); } catch (e) { console.warn(e); } }
+  $('stage').style.background = '';
+}
+
+function quitScan() {
+  stopSource();
+  $('stage').hidden = true;
+  $('home').hidden = false;
+}
+
+function finishScan() {
+  if (!S.running && S.mode !== 'xr') return;
+  let plan, underlay = null;
+  if (S.mode === 'trace') {
+    if (S.tracer.review) S.tracer.acceptRoom();
+    plan = S.tracer.toPlan();
+    if (!plan.walls.length) { toast('Trace at least one room first.'); return; }
+  } else {
+    plan = extractPlan(S.grid);
+    underlay = buildGridImage(S.grid, 'light');
+  }
+  stopSource();
+  $('stage').hidden = true;
+  openPlan(plan, underlay, `Scan ${new Date().toLocaleDateString()}`, null);
+}
+
+let toastTimer;
+function toast(msg, ms = 2500) {
+  const t = $('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.hidden = true, ms);
+}
+
+// ---------------- trace mode ----------------
+
+function onTraceStep(pos) {
+  S.lastStepAt = performance.now();
+}
+
+function traceGuidance(now) {
+  const tr = S.tracer, src = S.source;
+  const q = S.quality && S.quality.check(now);
+  let g;
+  if (!src.hasOrientation) g = { msg: 'Waiting for motion sensors…', sub: src.permissionDenied ? 'Motion access was denied. Allow it in the browser settings and reload.' : 'Allow motion & orientation access if asked.', level: 'warn' };
+  else if (tr.rewalk) g = { msg: `Re-walking wall ${tr.rewalk.seg + 1}`, sub: 'Walk along that wall to its far corner, then tap the button.', level: 'focus' };
+  else if (tr.review && !tr.review.ok) g = { msg: 'This room needs another look', sub: tr.review.message, level: 'focus' };
+  else if (!tr.current) g = tr.rooms.length
+    ? { msg: 'Go to the next room', sub: 'Stand in a corner with the wall on your right, then tap Start room. Or tap Finish.', level: 'ok' }
+    : { msg: 'Stand in a corner of a room', sub: 'Keep the wall on your right, point the phone where you walk, then tap Start room.', level: 'info' };
+  else {
+    const n = tr.current.corners.length;
+    g = { msg: n === 1 ? 'Walk along the wall' : `Wall ${n}: keep walking`, sub: 'Tap Corner at each corner, Door when you pass a door. Back at the first corner, tap Close room.', level: 'info' };
+    if (S.lastStepAt && now - S.lastStepAt > 8000) g = { msg: 'No steps detected', sub: 'Hold the phone in front of you and walk normally.', level: 'warn' };
+    // steady heading check over the last second
+    const h = src.headingHist;
+    if (h.length > 5) {
+      let mx = 0; for (const e of h) { let d = e.h - h[0].h; d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); if (d > mx) mx = d; }
+      if (mx > 0.8 && S.lastStepAt && now - S.lastStepAt < 1000) g = { msg: 'Hold the phone steady', sub: 'Point it in the direction you walk; turn at corners only.', level: 'warn' };
+    }
+  }
+  if (q && q.dark) g = { msg: 'It\'s too dark', sub: 'Turn on the lights so the camera can see.', level: 'warn' };
+  S.guideOut = { ...g, target: null };
+  setGuide(g);
+  updateTraceUI();
+}
+
+function updateTraceUI() {
+  const tr = S.tracer; if (!tr) return;
+  const inRoom = !!tr.current && !tr.review;
+  const reviewing = !!tr.review && !tr.review.ok && !tr.rewalk;
+  $('tStart').hidden = !!tr.current;
+  for (const id of ['tCorner', 'tDoor', 'tUndo', 'tClose']) $(id).hidden = !inRoom || !!tr.rewalk;
+  $('tReview').hidden = !reviewing;
+  $('tRewalking').hidden = !tr.rewalk;
+  if (reviewing) $('tRewalk').textContent = `Re-walk wall ${tr.review.worst + 1}`;
+  const c = tr.current;
+  const p = S.source.pos;
+  if (c) {
+    const last = c.corners.at(-1);
+    $('traceInfo').textContent = `Corners ${c.corners.length} · this wall ${Math.hypot(p.x - last.x, p.z - last.z).toFixed(1)} m · doors ${c.doors.length}`;
+  } else $('traceInfo').textContent = `Step length ${S.source.stepLength} m (change it in Settings)`;
+}
+
+$('tStart').onclick = () => { S.tracer.startRoom(S.source.pos); updateTraceUI(); toast('Room started — walk along the wall.'); };
+$('tCorner').onclick = () => { if (S.tracer.corner(S.source.pos) === 'too-short') toast('That wall is too short — walk a bit further.'); else toast(`Corner ${S.tracer.current.corners.length - 1} ✓`, 1200); updateTraceUI(); };
+$('tDoor').onclick = () => { S.tracer.door(S.source.pos); toast('Door marked ✓', 1200); updateTraceUI(); };
+$('tUndo').onclick = () => { S.tracer.undo(); updateTraceUI(); };
+$('tClose').onclick = () => {
+  const r = S.tracer.finishRoom(S.source.pos);
+  if (r && r.error) { toast(r.error, 3500); return; }
+  if (r.ok) { S.tracer.acceptRoom(); toast(r.message, 3000); }
+  updateTraceUI();
+};
+$('tAccept').onclick = () => { S.tracer.acceptRoom(); updateTraceUI(); };
+$('tRedo').onclick = () => { S.tracer.current = null; S.tracer.review = null; updateTraceUI(); toast('Go back to a corner and tap Start room.'); };
+$('tRewalk').onclick = () => {
+  const k = S.tracer.review.worst;
+  S.tracer.startRewalk(k, S.source.pos);
+  toast(`Stand at the start of wall ${k + 1} (where it meets wall ${k || S.tracer.current.raw.length}). Then walk it.`, 4000);
+  updateTraceUI();
+};
+$('tRewalkDone').onclick = () => {
+  const r = S.tracer.endRewalk(S.source.pos);
+  if (r && r.ok) { S.tracer.acceptRoom(); toast(r.message, 3000); }
+  else if (r) toast('Still not closing — try another wall or accept it.', 3000);
+  updateTraceUI();
+};
+
+// ---------------- plan view ----------------
+
+let editor;
+function openPlan(plan, underlay, name, id) {
+  $('home').hidden = true;
+  $('planScreen').hidden = false;
+  $('pName').value = name;
+  S.planId = id;
+  if (!editor) editor = new PlanEditor($('planCanvas'), { onSelect: showSel, onChange: updateSummary });
+  requestAnimationFrame(() => { editor.load(plan, underlay); updateSummary(); });
+  showSel(null);
+}
+
+function updateSummary() {
+  const p = editor.plan;
+  const area = p.rooms.reduce((s, r) => s + r.area, 0);
+  const unk = p.openings.filter(o => o.type === 'unknown').length;
+  $('pSummary').textContent = `${p.rooms.length} rooms · ${area.toFixed(1)} m² · ${p.walls.length} walls${unk ? ` · ${unk} unclear gaps (red ?)` : ''}`;
+}
+
+function showSel(sel) {
+  const bar = $('pSelBar');
+  if (!sel) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const k = sel.kind, it = sel.item;
+  $('pSelLabel').textContent = k === 'room' ? it.name : k === 'wall' ? `Wall ${Math.hypot(it.b.x - it.a.x, it.b.z - it.a.z).toFixed(2)} m` : `${it.type} ${Math.hypot(it.b.x - it.a.x, it.b.z - it.a.z).toFixed(2)} m`;
+  $('pDoor').hidden = !(k === 'wall' || (k === 'opening' && it.type !== 'door'));
+  $('pOpening').hidden = !(k === 'opening' && it.type !== 'opening');
+  $('pWall').hidden = k !== 'opening';
+  $('pRename').hidden = k !== 'room';
+}
+
+$('pDelete').onclick = () => editor.deleteSelected();
+$('pDoor').onclick = () => editor.convertSelected('door');
+$('pOpening').onclick = () => editor.convertSelected('opening');
+$('pWall').onclick = () => editor.convertSelected('wall');
+$('pRename').onclick = () => {
+  const r = editor.sel && editor.sel.item; if (!r) return;
+  const n = prompt('Room name', r.name); if (n) { r.name = n; editor.draw(); showSel(editor.sel); }
+};
+for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => {
+  document.querySelectorAll('[data-tool]').forEach(x => x.classList.toggle('on', x === b));
+  editor.tool = b.dataset.tool; editor.pending = null; editor.sel = null; showSel(null); editor.draw();
+};
+$('pFit').onclick = () => editor.fit();
+$('pUnder').onclick = (e) => { editor.showUnderlay = !editor.showUnderlay; e.target.classList.toggle('on', editor.showUnderlay); editor.draw(); };
+$('pDims').onclick = (e) => { editor.showDims = !editor.showDims; e.target.classList.toggle('on', editor.showDims); editor.draw(); };
+$('pBack').onclick = () => { $('planScreen').hidden = true; $('home').hidden = false; renderSaved(); };
+$('pSave').onclick = () => {
+  const id = S.planId || 'p' + Date.now();
+  S.planId = id;
+  const u = editor.underlay;
+  let underlay;
+  if (u && u.canvas.width) underlay = { src: u.canvas.toDataURL('image/png'), x0: u.x0, z0: u.z0, res: u.res, w: u.w, h: u.h };
+  store.save({ id, name: $('pName').value || 'Plan', date: Date.now(), plan: editor.plan, underlay });
+  flashButton($('pSave'), 'Saved ✓');
+};
+
+const fname = (ext) => ($('pName').value || 'floorplan').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '.' + ext;
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+$('pPNG').onclick = async () => download(await exportPNG(editor.plan), fname('png'));
+$('pSVG').onclick = () => download(new Blob([exportSVG(editor.plan)], { type: 'image/svg+xml' }), fname('svg'));
+$('pJSON').onclick = () => download(new Blob([JSON.stringify(editor.plan, null, 2)], { type: 'application/json' }), fname('json'));
+
+function flashButton(b, text) {
+  const old = b.textContent; b.textContent = text;
+  setTimeout(() => b.textContent = old, 1200);
+}
+
+initHome();
