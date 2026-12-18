@@ -5,7 +5,7 @@
 //  - if the loop was badly off, the least reliable wall is flagged and the
 //    user is asked to walk just that wall again.
 
-import { newId } from './extract.js';
+import { newId } from './extract.js?v=__V__';
 
 const SNAP = 25 * Math.PI / 180;
 

@@ -1,15 +1,18 @@
-import { Grid } from './grid.js';
-import { extractPlan, emptyPlan } from './extract.js';
-import { Guide } from './guide.js';
-import { buildGridImage, drawMinimap, PlanEditor, exportPNG, exportSVG } from './render.js';
-import { SimSource } from './sources/sim.js';
-import { XRSource, xrSupport } from './sources/xr.js';
-import { PDRSource } from './sources/pdr.js';
-import { Tracer } from './trace.js';
-import { FrameQuality } from './vision.js';
-import * as store from './store.js';
+import { Grid } from './grid.js?v=__V__';
+import { extractPlan, emptyPlan } from './extract.js?v=__V__';
+import { Guide } from './guide.js?v=__V__';
+import { buildGridImage, drawMinimap, PlanEditor, exportPNG, exportSVG } from './render.js?v=__V__';
+import { SimSource } from './sources/sim.js?v=__V__';
+import { XRSource, xrSupport } from './sources/xr.js?v=__V__';
+import { PDRSource } from './sources/pdr.js?v=__V__';
+import { Tracer } from './trace.js?v=__V__';
+import { FrameQuality } from './vision.js?v=__V__';
+import * as store from './store.js?v=__V__';
 
 const $ = (id) => document.getElementById(id);
+// replaced with the commit id by the deploy workflow
+const VERSION = '__V__';
+const VERSION_LABEL = VERSION === '__' + 'V__' ? 'dev' : VERSION;
 const S = {
   mode: null, source: null, grid: null, guide: null, plan: emptyPlan(), gridImg: null,
   path: [], pose: null, tracking: 'ok', paused: false, prevPose: null, speed: 0, turnRate: 0,
@@ -26,6 +29,7 @@ async function initHome() {
   $('setStep').onchange = () => store.setSetting('stepLength', +$('setStep').value);
   $('setArm').onchange = () => store.setSetting('armOffset', +$('setArm').value);
   renderSaved();
+  $('appVersion').textContent = VERSION_LABEL;
   const sup = await xrSupport();
   $('btnAR').disabled = !sup.ok;
   $('arNote').textContent = sup.ok
@@ -112,8 +116,16 @@ async function startScan(mode) {
     }
   } catch (e) {
     console.error(e);
-    alert('Could not start: ' + (e.message || e));
     quitScan();
+    const msg = e.message || String(e);
+    if (mode === 'xr') {
+      const d = $('arDiag');
+      d.hidden = false;
+      d.textContent = `AR could not start (version ${VERSION_LABEL})\n\n${msg}\n\nBrowser: ${navigator.userAgent}\n\n` +
+        'Things to check:\n• "Google Play Services for AR" is installed and up to date (Play Store)\n' +
+        '• Chrome is up to date\n• Your phone is on Google\'s ARCore supported-devices list\n\nMeanwhile, Trace mode works without AR.';
+      d.scrollIntoView({ behavior: 'smooth' });
+    } else alert('Could not start: ' + msg);
   }
 }
 
