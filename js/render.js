@@ -1,7 +1,7 @@
 // Drawing: live minimap during the scan, the editable plan view, and exports.
 
-import { OCC, FREE, UNSURE } from './grid.js';
-import { newId } from './extract.js';
+import { OCC, FREE, UNSURE } from './grid.js?v=__V__';
+import { newId } from './extract.js?v=__V__';
 
 // ---------- scan raster ----------
 

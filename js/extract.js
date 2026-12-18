@@ -5,7 +5,7 @@
 //  4. snap segment ends into corners
 //  5. flood-fill free space between walls into rooms
 
-import { OCC, FREE, UNKNOWN, UNSURE } from './grid.js';
+import { OCC, FREE, UNKNOWN, UNSURE } from './grid.js?v=__V__';
 
 let nextId = 1;
 export const newId = () => `w${nextId++}`;

@@ -5,7 +5,7 @@
 //  - conflict: cells that keep flipping between solid and free (glass, mirrors, clutter)
 // It keeps one target at a time, holds it until resolved, and then moves on.
 
-import { FREE, OCC, UNKNOWN } from './grid.js';
+import { FREE, OCC, UNKNOWN } from './grid.js?v=__V__';
 
 const PRIORITY = { gap: 1.3, unseen: 1.0, patchy: 0.8, conflict: 0.6 };
 const TARGET_TIMEOUT = 45000;

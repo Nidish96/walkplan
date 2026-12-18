@@ -8,7 +8,7 @@
   <title>WalkPlan — walk your home, get a floor plan</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=__V__">
 </head>
 <body>
 
@@ -55,8 +55,11 @@
     </label>
   </details>
 
+  <pre id="arDiag" class="diag" hidden></pre>
+
   <h2 class="saved-title">Saved plans</h2>
   <ul id="savedList" class="saved"></ul>
+  <p class="version">Version <span id="appVersion"></span></p>
 </section>
 
 <!-- ============ SCAN ============ -->
@@ -157,6 +160,6 @@
   <div id="pSummary" class="summary"></div>
 </section>
 
-<script type="module" src="js/main.js"></script>
+<script type="module" src="js/main.js?v=__V__"></script>
 </body>
 </html>
