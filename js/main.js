@@ -108,7 +108,7 @@ async function startScan(mode) {
       await S.source.start();
       S.running = true;
       const i = S.source.info;
-      toast(`AR started${i.depth ? ' · depth sensor on' : ''}${i.domOverlay ? '' : ' · (no overlay support!)'}`);
+      toast(`AR started (${i.config})${i.depth ? ' · depth sensor on' : ''}${i.domOverlay ? '' : ' · (no overlay support!)'}`);
     }
   } catch (e) {
     console.error(e);
