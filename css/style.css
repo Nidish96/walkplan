@@ -86,4 +86,4 @@ button.on { background: #2f4170; border-color: var(--accent); }
 #pSelLabel { color: var(--muted); padding: 0 6px; }
 .summary { position: absolute; top: calc(64px + var(--safe-t)); left: 10px; background: rgba(255,255,255,0.9); border: 1px solid #dde3ea; border-radius: 10px; padding: 6px 10px; font-size: 13px; color: #37474f; }
 .diag { white-space: pre-wrap; word-break: break-word; background: #2a1420; border: 1px solid #b23b4e; color: #ffd5dc; border-radius: 12px; padding: 10px 12px; font-size: 12px; margin-top: 16px; user-select: text; }
-.version { color: #5f6f88; font-size: 12px; text-align: center; margin-top: 24px; }
+.build { display: inline-block; margin: 0 0 10px !important; padding: 3px 10px; border-radius: 999px; background: #121a30; border: 1px solid #2c3a5e; color: var(--muted); font-size: 12px; }

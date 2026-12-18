@@ -37,6 +37,8 @@ export class XRSource {
       { name: 'no-depth', init: { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'local-floor'], domOverlay: overlay } },
       { name: 'basic', init: { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: overlay } },
       { name: 'minimal', init: { optionalFeatures: ['hit-test', 'dom-overlay'], domOverlay: overlay } },
+      // no features at all: if even this fails, AR itself is unavailable on the phone
+      { name: 'bare', init: {} },
     ];
   }
 
