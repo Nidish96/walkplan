@@ -25,13 +25,47 @@ export class XRSource {
     this.info = { depth: false, floorSpace: false, domOverlay: false };
   }
 
+  /** Session configurations, richest first. Some phones/Chrome versions reject
+   *  the whole session over one optional feature (often depth sensing), so we
+   *  fall back step by step and remember what worked on this device. */
+  configs() {
+    const overlay = { root: this.overlay };
+    return [
+      { name: 'full', init: {
+        requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'local-floor', 'depth-sensing'], domOverlay: overlay,
+        depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] } } },
+      { name: 'no-depth', init: { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'local-floor'], domOverlay: overlay } },
+      { name: 'basic', init: { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: overlay } },
+      { name: 'minimal', init: { optionalFeatures: ['hit-test', 'dom-overlay'], domOverlay: overlay } },
+    ];
+  }
+
   async start() {
-    const session = await navigator.xr.requestSession('immersive-ar', {
-      requiredFeatures: ['hit-test'],
-      optionalFeatures: ['dom-overlay', 'local-floor', 'depth-sensing'],
-      domOverlay: { root: this.overlay },
-      depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32', 'unsigned-short'] },
-    });
+    const KEY = 'walkplan.xrConfig';
+    const list = this.configs();
+    let first = Math.max(0, list.findIndex(c => c.name === localStorage.getItem(KEY)));
+    let session = null;
+    const errors = [];
+    let i = first;
+    for (; i < list.length && !session; i++) {
+      try {
+        session = await navigator.xr.requestSession('immersive-ar', list[i].init);
+        localStorage.setItem(KEY, list[i].name);
+        this.info.config = list[i].name;
+      } catch (e) {
+        errors.push(`${list[i].name}: ${e.name} ${e.message}`);
+        console.warn('AR config rejected', list[i].name, e);
+        // next tap starts from the next configuration, in case the browser
+        // needs a fresh tap for each attempt
+        if (list[i + 1]) localStorage.setItem(KEY, list[i + 1].name);
+        if (e.name === 'SecurityError' || e.name === 'InvalidStateError') { i = -1; break; }
+      }
+    }
+    if (!session) {
+      if (i !== -1) localStorage.removeItem(KEY); // every option was refused: start over next time
+      const err = new Error('AR session could not start.\n' + errors.join('\n') + '\n\nTap AR scan once more to retry; if it still fails, use Trace mode.');
+      throw err;
+    }
     this.session = session;
     this.info.domOverlay = !!session.domOverlayState;
     try { this.info.depth = session.depthUsage === 'cpu-optimized'; } catch { this.info.depth = false; }
@@ -49,10 +83,15 @@ export class XRSource {
     for (const pitch of [12, 0, -15, -32]) for (const yaw of [-24, -12, 0, 12, 24]) {
       const p = pitch * DEG, y = yaw * DEG;
       const ray = new XRRay(new DOMPointReadOnly(0, 0, 0, 1), { x: Math.sin(y) * Math.cos(p), y: Math.sin(p), z: -Math.cos(y) * Math.cos(p), w: 0 });
-      let src;
+      let src = null;
       try { src = await session.requestHitTestSource({ space: this.viewer, offsetRay: ray, entityTypes: ['plane', 'point'] }); }
-      catch { src = await session.requestHitTestSource({ space: this.viewer, offsetRay: ray }); }
-      this.sources.push(src);
+      catch { try { src = await session.requestHitTestSource({ space: this.viewer, offsetRay: ray }); } catch (e) { console.warn('hit-test unavailable', e); } }
+      if (src) this.sources.push(src);
+    }
+    if (!this.sources.length && !this.info.depth) {
+      session.end();
+      localStorage.removeItem('walkplan.xrConfig');
+      throw new Error('AR started, but this phone offers neither hit-testing nor depth, so walls can\'t be detected. Please use Trace mode.');
     }
     this._initGL();
     session.addEventListener('end', () => { this.session = null; this.onEnd && this.onEnd(); });
